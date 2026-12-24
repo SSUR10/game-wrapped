@@ -1,0 +1,20 @@
+# your data (never commit this)
+playtime.db
+demo.db
+games.json
+tracker.log
+app.log
+app_settings.json
+cache/
+assets/logo.png
+assets/game_art/*
+!assets/game_art/PUT_YOUR_GAME_PICTURES_HERE.txt
+
+# build output
+build/
+dist/
+build_assets/
+*.spec
+__pycache__/
+*.pyc
+.venv/

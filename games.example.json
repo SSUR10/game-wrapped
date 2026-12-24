@@ -1,0 +1,48 @@
+{
+  "player_name": "Sarthak",
+  "steamgriddb_api_key": "",
+
+  "poll_seconds": 5,
+  "idle_limit_seconds": 600,
+  "min_session_seconds": 60,
+  "save_every_seconds": 60,
+  "rescan_library_seconds": 600,
+
+  "auto_detect_steam": true,
+  "auto_detect_epic": true,
+
+  "games": [
+    {
+      "name": "Wuthering Waves",
+      "exe": ["Client-Win64-Shipping.exe"],
+      "path_contains": "Wuthering Waves"
+    },
+    {
+      "name": "Silver Palace",
+      "folder": "C:\\Games\\Silver Palace"
+    }
+  ],
+
+  "ignore_games": [
+    "Wallpaper Engine",
+    "Lossless Scaling",
+    "SteamVR",
+    "Soundpad"
+  ],
+
+  "ignore_exe": [
+    "launcher.exe",
+    "unitycrashhandler64.exe",
+    "unitycrashhandler32.exe",
+    "crashreportclient.exe",
+    "easyanticheat.exe",
+    "easyanticheat_eos.exe",
+    "beservice.exe",
+    "steamwebhelper.exe",
+    "epicwebhelper.exe",
+    "unins000.exe",
+    "uninstall.exe",
+    "vc_redist.x64.exe",
+    "dxsetup.exe"
+  ]
+}
