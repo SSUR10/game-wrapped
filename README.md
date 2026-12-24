@@ -23,6 +23,29 @@ and WhatsApp.
 
 There's also a **portable zip** on the releases page if you'd rather not install.
 
+## Features
+
+- **Stats**: your #1 game, top games with posters, monthly playtime, time of day, a year
+  activity calendar, and a weekly playtime goal bar.
+- **Wrapped**: an Instagram-story style slideshow of your year.
+- **Share**: every slide as a Story (9:16) or Post (1:1) card. Pick the **year, a month or a
+  week** for mini-Wrapped cards all year round, and export a **vertical video** for Reels,
+  Shorts and WhatsApp Status.
+- **Dailies**: check-in streaks for the games you log into every day (gacha dailies), with
+  an evening reminder if you haven't logged in yet. The day resets at 4 AM by default.
+- **Library**: your all-time Steam hours (imported automatically from Steam's own files),
+  plus installed games you've **never played** or **forgotten** about.
+- **Stream overlay**: a live "now playing / session / today / this week" widget for OBS.
+- **Wellbeing**: optional break reminders during long sessions and a weekly playtime goal.
+
+All of these are set up in the dashboard's **Settings** tab.
+
+### Stream overlay (OBS / Streamlabs)
+
+Add a **Browser** source with `http://localhost:8520/overlay` (520 × 160), or
+`http://localhost:8520/overlay?layout=bar` for a slim line (700 × 60). Tray →
+**Copy stream overlay link** copies it for you. Add `?hide=week` to hide parts.
+
 ## How it works
 
 - Game Wrapped sits in your **system tray** (by the clock) and notices when a game is
@@ -69,7 +92,8 @@ Put a `logo.png` in `assets` to use your own logo on everything.
 Everything stays on your PC. Game Wrapped only reads the **names of running programs**
 to recognise games, and checks whether there's been any input (not *what* was typed)
 to pause during idle time. It sends nothing anywhere. The only internet use is
-downloading game pictures from Steam (and SteamGridDB if you add a key).
+downloading game pictures and game names from Steam (and SteamGridDB, or the Steam Web
+API, only if you add a key). Your lifetime Steam hours are read from Steam's own files.
 
 Your data lives in `%LOCALAPPDATA%\GameWrapped` and is kept if you uninstall.
 

@@ -341,13 +341,14 @@ def _header_footer(c, fmt, ctx):
         top = 90 + logo.height + 40
     else:
         c.alpha_composite(logo, (56, 50))
-        tag = f"{ctx['year']} WRAPPED"
+        tag = f"{ctx.get('label', ctx['year'])} WRAPPED".upper()
         d = ImageDraw.Draw(c)
         d.text((w - 56, 50 + logo.height / 2), tag, font=font("display_mid", 30),
                fill=LILAC + (255,), anchor="rm")
         top = 50 + logo.height + 20
     who = (ctx.get("player") or "").strip()
-    foot = f"{who.upper()}'S {ctx['year']} GAMING WRAPPED" if who else f"MY {ctx['year']} GAMING WRAPPED"
+    label = str(ctx.get("label", ctx["year"])).upper()
+    foot = f"{who.upper()}'S {label} GAMING WRAPPED" if who else f"MY {label} GAMING WRAPPED"
     fy = h - (90 if fmt == "story" else 52)
     d = ImageDraw.Draw(c)
     spaced(d, (w / 2, fy - 18), foot, font("bold", 30 if fmt == "story" else 24), WHITE + (215,), 5)

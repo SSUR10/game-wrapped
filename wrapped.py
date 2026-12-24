@@ -6,7 +6,7 @@ import calendar
 from stats import fmt_hours
 
 
-def build_slides(s, year, story=None):
+def build_slides(s, year, story=None, lifetime=None):
     top = s["top_game"]
     top5 = [(g, f"{fmt_hours(h)} · {h / s['total_hours']:.0%}") for g, h in s["by_game"].head(5).items()]
     night = s["late_night_share"]
@@ -55,7 +55,48 @@ def build_slides(s, year, story=None):
          "big": s["persona"][0].upper(), "sub": s["persona"][1], "color": PINK,
          "visual": {"type": "fan", "games": top3}},
     ]
+    if lifetime is not None and len(lifetime) and lifetime["hours"].sum() > 0:
+        lt = lifetime.sort_values("hours", ascending=False)
+        slides.append({"id": "lifetime", "title": "All-time on Steam", "kicker": "All-time on Steam",
+                       "bg_game": lt.iloc[0]["name"], "big": f"{lt['hours'].sum():,.0f} HOURS", "color": CYAN,
+                       "visual": {"type": "fan", "games": list(lt["name"].head(3))},
+                       "sub": f"Across {int((lt['hours'] > 0).sum())} games. Most played ever: {lt.iloc[0]['name']}."})
     if story:
         slides.append({"id": "story", "title": "My story", "kicker": f"My {year}, in a story",
                        "bg_game": top, "sub": story, "color": PURPLE})
     return slides
+
+
+def intro_slide(s, label, player=""):
+    """Opening card for the video."""
+    who = f"{player.strip()}'s" if player.strip() else "My"
+    return {"id": "intro", "title": "Intro", "kicker": f"{who} {label}", "big": "GAMING WRAPPED",
+            "color": MAGENTA, "visual": {"type": "fan", "games": list(s["by_game"].head(3).index)},
+            "sub": f"{fmt_hours(s['total_hours'])} · {s['games_played']} games · {s['sessions']:,} sessions"}
+
+
+def build_period_slides(s, label, prev_hours=None, period_word="month"):
+    """A short set of cards for a month or a week."""
+    top = s["top_game"]
+    change = ""
+    if prev_hours is not None:
+        diff = s["total_hours"] - prev_hours
+        if abs(diff) >= 0.1:
+            change = f" · {'+' if diff > 0 else '−'}{fmt_hours(abs(diff))} vs last {period_word}"
+    top_list = [(g, f"{fmt_hours(h)} · {h / s['total_hours']:.0%}") for g, h in s["by_game"].head(5).items()]
+    return [
+        {"id": "summary", "title": "Summary", "kicker": f"My {label} in games", "game": top,
+         "big": fmt_hours(s["total_hours"]).upper(), "color": MAGENTA,
+         "sub": f"#1: {top}{change}",
+         "stats": [("Sessions", f"{s['sessions']:,}"), ("Games", str(s["games_played"])),
+                   ("Days played", str(s["days_played"])),
+                   ("Longest session", fmt_hours(s["longest_session_hours"]))]},
+        {"id": "top", "title": "#1 game", "kicker": f"My #1 game · {label}", "game": top,
+         "big": top.upper(), "color": PURPLE,
+         "sub": f"{fmt_hours(s['top_game_hours'])} over {s['top_game_sessions']} sessions."},
+        {"id": "top5", "title": "Top games", "kicker": f"My top games · {label}", "bg_game": top,
+         "list": top_list, "color": PURPLE},
+        {"id": "longest", "title": "Longest session", "kicker": "Longest session",
+         "game": s["longest_session_game"], "big": fmt_hours(s["longest_session_hours"]).upper(), "color": PINK,
+         "sub": f"{s['longest_session_game']} on {s['longest_session_date']:%A %d %B}."},
+    ]

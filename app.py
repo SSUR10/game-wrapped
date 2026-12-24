@@ -16,7 +16,7 @@ import sys
 import threading
 import time
 import webbrowser
-from datetime import date
+from datetime import date, timedelta
 
 from paths import APP_NAME, DATA_DIR, FROZEN, REPO_URL, VERSION, data, res
 
@@ -278,9 +278,19 @@ def run_tray():
         else:
             webbrowser.open(DATA_DIR)
 
+    def copy_overlay_link():
+        url = f"http://localhost:{int(load_config().get('overlay_port', 8520))}/overlay"
+        if IS_WINDOWS:
+            subprocess.run(["clip"], input=url.encode("ascii"), creationflags=subprocess.CREATE_NO_WINDOW)
+            notify(f"Copied {url}. In OBS add a Browser source with it (520 x 160).")
+        else:
+            notify(f"Stream overlay: {url}")
+
     def quit_app(_, __):
         stop.set()
         worker.join(10)
+        if overlay_server:
+            overlay_server.shutdown()
         dash.stop()
         icon.stop()
 
@@ -290,6 +300,7 @@ def run_tray():
         Menu.SEPARATOR,
         Item("Open Game Wrapped", lambda _, __: dash.open(settings.get("lan", False), notify), default=True),
         Item("Open on my phone", show_phone_link),
+        Item("Copy stream overlay link", lambda _, __: copy_overlay_link()),
         Menu.SEPARATOR,
         Item("Pause tracking", toggle_pause, checked=lambda _: pause.is_set()),
         Item("Allow phone access (same Wi-Fi)", toggle_lan, checked=lambda _: settings.get("lan", False)),
@@ -299,6 +310,62 @@ def run_tray():
         Item(f"Check for updates (v{VERSION})", lambda _, __: webbrowser.open(REPO_URL + "/releases")),
         Item("Quit", quit_app),
     )
+
+    import overlay
+    from config import load_config
+    overlay_server = overlay.start(status, int(load_config().get("overlay_port", 8520)))
+
+    def reminders():
+        """Break reminders, weekly goal heads-up and daily check-in reminders."""
+        from habits import hours_since, played_on_game_day, today_game_day, week_start
+        sent = load_settings().get("sent", {})
+        break_marks = {}  # game -> how many break reminders this session
+
+        def once(key):
+            if sent.get(key):
+                return False
+            sent[key] = True
+            s2 = load_settings()
+            s2["sent"] = {k: v for k, v in sent.items() if k.split("|")[-1] >= str(date.today() - timedelta(days=14))}
+            save_settings(s2)
+            return True
+
+        while not stop.wait(60):
+            if pause.is_set():
+                continue
+            cfg = load_config()
+            sessions = status.get("sessions") or {}
+
+            every = float(cfg.get("break_reminder_hours") or 0)
+            for game in list(break_marks):
+                if game not in sessions:
+                    del break_marks[game]
+            if every > 0:
+                for game, info in sessions.items():
+                    n = int(info["active"] / 3600 // every)
+                    if n > break_marks.get(game, 0):
+                        break_marks[game] = n
+                        notify(f"You've been playing {game} for {fmt(info['active'] / 3600)}. "
+                               "Good moment to stretch, drink some water and rest your eyes.")
+
+            goal = float(cfg.get("weekly_goal_hours") or 0)
+            if goal > 0:
+                wk = week_start()
+                if hours_since(data("playtime.db"), wk) >= goal and once(f"goal|{wk}"):
+                    notify(f"You've reached your {fmt(goal)} weekly playtime goal.")
+
+            when = (cfg.get("daily_reminder_time") or "").strip()
+            games = cfg.get("daily_games") or []
+            if when and games and time.strftime("%H:%M") >= when:
+                reset = int(cfg.get("daily_reset_hour", 4))
+                day = today_game_day(reset)
+                missing = [g for g in games if g not in sessions
+                           and not played_on_game_day(data("playtime.db"), g, reset)]
+                if missing and once(f"daily|{','.join(missing)}|{day}"):
+                    notify(f"Daily check-in: you haven't opened {', '.join(missing)} today. "
+                           "Log in to keep your streak going.")
+
+    threading.Thread(target=reminders, daemon=True).start()
 
     def refresher():
         while not stop.is_set():

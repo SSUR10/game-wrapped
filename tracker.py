@@ -23,42 +23,15 @@ from datetime import datetime
 
 import psutil
 
-from paths import data, res
+from paths import data
 
 DB_PATH = data("playtime.db")
-CONFIG_PATH = data("games.json")
-EXAMPLE_CONFIG_PATH = res("games.example.json")
 LOG_PATH = data("tracker.log")
 LOCK_PORT = 47823  # stops two trackers from running at once
 IS_WINDOWS = sys.platform == "win32"
 
 
-# --------------------------------------------------------------------------
-# Config
-# --------------------------------------------------------------------------
-DEFAULT_CONFIG = {
-    "poll_seconds": 5,
-    "idle_limit_seconds": 600,
-    "min_session_seconds": 60,
-    "save_every_seconds": 60,
-    "rescan_library_seconds": 600,
-    "auto_detect_steam": True,
-    "auto_detect_epic": True,
-    "games": [],
-    "ignore_games": [],
-    "ignore_exe": [],
-}
-
-
-def load_config():
-    cfg = dict(DEFAULT_CONFIG)
-    if not os.path.exists(CONFIG_PATH) and os.path.exists(EXAMPLE_CONFIG_PATH):
-        import shutil
-        shutil.copy(EXAMPLE_CONFIG_PATH, CONFIG_PATH)  # first run: start from the example
-    if os.path.exists(CONFIG_PATH):
-        with open(CONFIG_PATH, encoding="utf-8") as f:
-            cfg.update(json.load(f))
-    return cfg
+from config import CONFIG_PATH, DEFAULT_CONFIG, load_config  # noqa: E402,F401
 
 
 # --------------------------------------------------------------------------
@@ -180,7 +153,7 @@ def epic_games():
     return games
 
 
-def build_game_list(cfg):
+def build_game_list(cfg, scan_exes=True):
     ignore_exe = {e.lower() for e in cfg["ignore_exe"]}
     ignore_games = {g.lower() for g in cfg["ignore_games"]}
     games, seen = [], set()
@@ -190,7 +163,7 @@ def build_game_list(cfg):
         if key in seen or key in ignore_games:
             return
         seen.add(key)
-        if game.folder:
+        if game.folder and scan_exes:
             game.fallback_exes = exe_names_in(game.folder, ignore_exe)
         games.append(game)
 
@@ -314,7 +287,7 @@ class SessionLog:
             "INSERT INTO sessions (game, start, end, active_seconds) VALUES (?, ?, ?, 0)",
             (game, iso(now), iso(now)))
         self.db.commit()
-        self.open[game] = {"id": cur.lastrowid, "active": 0.0, "end": now, "saved": now}
+        self.open[game] = {"id": cur.lastrowid, "active": 0.0, "start": now, "end": now, "saved": now}
         logging.info("Started: %s", game)
 
     def save(self, game):
@@ -384,6 +357,7 @@ def run(stop_event=None, pause_event=None, status=None):
             if pause_event.is_set():
                 log.close_all()
                 status["playing"] = []
+                status["sessions"] = {}
                 stop_event.wait(poll)
                 continue
 
@@ -395,6 +369,7 @@ def run(stop_event=None, pause_event=None, status=None):
 
             running = running_games(games, ignore_exe)
             status["playing"] = sorted(running)
+            status["sessions"] = {g: {"active": s["active"], "start": s["start"]} for g, s in log.open.items()}
             # A long gap means the PC was asleep, so that time doesn't count.
             counting = gap < poll * 4 and activity.idle_seconds() < cfg["idle_limit_seconds"]
 

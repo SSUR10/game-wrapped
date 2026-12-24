@@ -57,6 +57,7 @@ def main():
         "--collect-all=streamlit",
         "--copy-metadata=streamlit",
         "--collect-data=altair",
+        "--collect-all=imageio_ffmpeg",
         "--hidden-import=pystray._win32",
         # Not needed, and leaving them out keeps the download much smaller
         *[f"--exclude-module={m}" for m in (

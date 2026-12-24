@@ -7,6 +7,7 @@ import calendar
 import html
 import json
 import os
+from datetime import date, datetime, timedelta
 
 import altair as alt
 import pandas as pd
@@ -16,8 +17,11 @@ import streamlit.components.v1 as components
 import art
 import cards
 from stats import fmt_hours, load_sessions, summarize
-from wrapped import build_slides
+from wrapped import build_period_slides, build_slides, intro_slide
 
+import steam_import
+from config import load_config, save_config
+from habits import daily_status, week_start
 from paths import REPO_URL, VERSION, data
 
 DATABASES = {"My playtime": "playtime.db", "Demo data": "demo.db"}
@@ -108,6 +112,19 @@ background:rgba(8,4,15,.75);border:1px solid var(--magenta);border-radius:10px;p
 .grow .fl{height:100%;border-radius:9px;background:linear-gradient(90deg,#7c3aed,#d946ef);box-shadow:0 0 14px rgba(217,70,239,.6);}
 .grow .vl{font-family:'Orbitron';font-weight:800;color:#fff;text-align:right;font-size:1rem;}
 .panel{background:var(--panel);border:1px solid var(--line);border-radius:18px;padding:18px 20px;}
+.daily{display:grid;grid-template-columns:120px 1fr 300px;gap:22px;align-items:center;margin-bottom:16px}
+.daily img{width:120px;border-radius:12px;border:2px solid var(--magenta);box-shadow:0 0 18px rgba(217,70,239,.5)}
+.dname{font-family:'Orbitron';font-weight:900;font-size:1.5rem;color:#fff}
+.dstate{font-weight:700;font-size:1.2rem;margin:4px 0 12px}
+.dnums{display:flex;gap:26px}.dnums b{display:block;font-family:'Orbitron';font-size:1.6rem;color:#fff;text-shadow:0 0 14px #d946ef}
+.dnums span{color:var(--muted);font-weight:700;letter-spacing:.12em;font-size:.8rem;text-transform:uppercase}
+.calh{font-family:'Orbitron';font-weight:800;color:var(--muted);margin-bottom:6px;letter-spacing:.1em}
+.calg{display:grid;grid-template-columns:repeat(7,1fr);gap:5px}
+.calg u{text-decoration:none;text-align:center;color:#a78bfa;font-weight:700;font-size:.8rem}
+.calg i{font-style:normal;text-align:center;font-size:.8rem;font-weight:700;padding:5px 0;border-radius:7px;
+background:rgba(168,85,247,.08);color:#7c6a9a}
+.calg i.pad{background:none}.calg i.on{background:linear-gradient(135deg,#7c3aed,#d946ef);color:#fff;box-shadow:0 0 10px rgba(217,70,239,.6)}
+.calg i.miss{background:rgba(244,114,182,.08);color:#6b4f7a}.calg i.today{outline:2px dashed #22d3ee;color:#fff}
 .tip{background:rgba(34,211,238,.08);border:1px solid rgba(34,211,238,.35);border-radius:14px;padding:14px 18px;color:#dff9ff;font-size:1.05rem;}
 .tip b{color:#fff;}
 """
@@ -146,19 +163,72 @@ def md(h):
     st.markdown(h, unsafe_allow_html=True)
 
 
+def poster_grid(items):
+    """items: list of (game, line1, line2, badge, bar_pct or None)."""
+    out = []
+    for g, l1, l2, badge, pct in items:
+        bar = f'<div class="bar"><i style="width:{pct:.1f}%"></i></div>' if pct is not None else ""
+        out.append(f'<div class="poster"><img src="{uri(g, "cover", 300, NONCE)}"><div class="rk">{esc(badge)}</div>'
+                   f'<div class="pi"><div class="pn" title="{esc(g)}">{esc(g)}</div>'
+                   f'<div class="pm">{esc(l1)}</div><div class="pm" style="opacity:.8">{esc(l2)}</div>{bar}</div></div>')
+    md('<div class="posters">' + "".join(out) + "</div>")
+
+
+def render_lifetime(lib):
+    played = lib[lib["hours"] > 0].sort_values("hours", ascending=False)
+    if played.empty:
+        return
+    st.subheader("All-time on Steam")
+    total = played["hours"].sum()
+    md('<div class="kpis" style="grid-template-columns:repeat(3,1fr)">'
+       f'<div class="kpi"><div class="l">Lifetime hours</div><div class="v">{total:,.0f}<small>h</small></div>'
+       f'<div class="x">{total / 24:,.0f} full days</div></div>'
+       f'<div class="kpi"><div class="l">Games played</div><div class="v">{len(played)}</div>'
+       f'<div class="x">of {len(lib)} in your library</div></div>'
+       f'<div class="kpi"><div class="l">Most played ever</div><div class="v" style="font-size:1.3rem">'
+       f'{esc(played.iloc[0]["name"])}</div><div class="x">{fmt_hours(played.iloc[0]["hours"])}</div></div></div>')
+    poster_grid([(r["name"], fmt_hours(r["hours"]),
+                  f"last played {r['last_played']:%b %Y}" if pd.notna(r["last_played"]) else "",
+                  f"#{i}", r["hours"] / played["hours"].iloc[0] * 100)
+                 for i, (_, r) in enumerate(played.head(12).iterrows(), 1)])
+    st.caption("From Steam's own records. These totals have no dates, so they aren't part of a year's Wrapped.")
+
+
 # ==========================================================================
 # Data
 # ==========================================================================
-def load_cfg():
+cfg = load_config()
+
+
+@st.cache_resource(show_spinner=False)
+def fetch_art(names, nonce):
+    art.prefetch(list(names))
+    return True
+
+
+@st.cache_data(show_spinner=False)
+def uri(name, kind, width, nonce=0):
+    return art.art_uri(name, kind, width)
+
+
+@st.cache_resource(show_spinner=False)
+def auto_steam_import(day):
+    """Refreshes the Steam history once a day."""
+    if not cfg.get("steam_import", True):
+        return None
     try:
-        with open(data("games.json"), encoding="utf-8") as f:
-            return json.load(f)
-    except (OSError, ValueError):
-        return {}
+        return steam_import.import_steam(cfg)
+    except Exception as e:  # never block the dashboard over this
+        return 0, f"Steam import didn't work: {e}"
 
 
-cfg = load_cfg()
+if "art_nonce" not in st.session_state:
+    st.session_state["art_nonce"] = 0
+with st.spinner("Checking your Steam history…"):
+    auto_steam_import(date.today().isoformat())
+
 available = {label: data(f) for label, f in DATABASES.items() if os.path.exists(data(f))}
+lib = steam_import.load_library(data("playtime.db")) if os.path.exists(data("playtime.db")) else pd.DataFrame()
 
 if not available:
     md(f'<div class="top"><img src="{logo_uri()}"></div>')
@@ -173,12 +243,12 @@ if not available:
 with st.sidebar:
     source = st.radio("Data", list(available))
     df_all = load_sessions(available[source])
-    if df_all.empty:
-        st.info("No sessions logged yet. Play a game for a minute or more.")
-        st.stop()
-    years = sorted(df_all["year"].unique(), reverse=True)
-    year = st.selectbox("Year", years)
+    if not df_all.empty:
+        years = sorted(df_all["year"].unique(), reverse=True)
+        year = st.selectbox("Year", years)
     player = st.text_input("Your name (shown on Wrapped cards)", value=cfg.get("player_name", ""))
+    if player != cfg.get("player_name", ""):
+        save_config({"player_name": player})
     st.caption(f"{len(df_all):,} sessions recorded in total")
     st.divider()
     refresh = st.button("🖼️ Refresh game art", width="stretch")
@@ -186,32 +256,32 @@ with st.sidebar:
                "data folder, named after the game, e.g. `Silver Palace.jpg`.")
     st.caption(f"Game Wrapped v{VERSION} · [GitHub]({REPO_URL})")
 
+if refresh:
+    art.forget_missing()
+    st.session_state["art_nonce"] += 1
+    st.cache_data.clear()
+NONCE = st.session_state["art_nonce"]
+if source != "My playtime":
+    lib = pd.DataFrame()  # demo data: don't mix in your real Steam history
+
+if df_all.empty:
+    md(f'<div class="top"><img src="{logo_uri()}"><div><div class="t1">Welcome to Game Wrapped</div>'
+       '<div class="t2">Play a game for a minute or more and your stats start here.</div></div></div>')
+    if len(lib):
+        with st.spinner("Fetching game art…"):
+            fetch_art(tuple(lib.sort_values("hours", ascending=False)["name"].head(12)), NONCE)
+        render_lifetime(lib)
+    st.stop()
+
 df = df_all[df_all["year"] == year]
 s = summarize(df)
 games_needed = list(dict.fromkeys(list(s["by_game"].head(12).index) +
                                   [s["first_game"], s["longest_session_game"]]))
-
-
-@st.cache_resource(show_spinner=False)
-def fetch_art(names, nonce):
-    art.prefetch(list(names))
-    return True
-
-
-if refresh:
-    art.forget_missing()
-    st.session_state["art_nonce"] = st.session_state.get("art_nonce", 0) + 1
-    st.cache_data.clear()
+if len(lib):
+    games_needed += list(lib.sort_values("hours", ascending=False)["name"].head(12))
 with st.spinner("Fetching game art…"):
-    fetch_art(tuple(games_needed), st.session_state.get("art_nonce", 0))
+    fetch_art(tuple(dict.fromkeys(games_needed)), NONCE)
 
-
-@st.cache_data(show_spinner=False)
-def uri(name, kind, width, nonce=0):
-    return art.art_uri(name, kind, width)
-
-
-NONCE = st.session_state.get("art_nonce", 0)
 
 # ==========================================================================
 # Header
@@ -221,13 +291,22 @@ md(f'<div class="top"><img src="{logo_uri()}"><div><div class="t1">{esc(who)}{ye
    f'<div class="t2">{fmt_hours(s["total_hours"])} played · {s["games_played"]} games · '
    f'{s["sessions"]:,} sessions</div></div></div>')
 
-tab_stats, tab_wrapped, tab_share, tab_sessions = st.tabs(
-    ["📊  STATS", "🎁  WRAPPED", "📤  SHARE", "🗂  SESSIONS"])
+tab_stats, tab_wrapped, tab_share, tab_daily, tab_library, tab_settings, tab_sessions = st.tabs(
+    ["📊  STATS", "🎁  WRAPPED", "📤  SHARE", "🔥  DAILIES", "📚  LIBRARY", "⚙  SETTINGS", "🗂  SESSIONS"])
 
 # ==========================================================================
 # Stats
 # ==========================================================================
 with tab_stats:
+    goal = float(cfg.get("weekly_goal_hours") or 0)
+    if goal > 0 and source == "My playtime":
+        wk = df_all[df_all["start"] >= pd.Timestamp(week_start())]["hours"].sum()
+        pct = min(100, wk / goal * 100)
+        color = "linear-gradient(90deg,#7c3aed,#d946ef)" if wk <= goal else "linear-gradient(90deg,#f97316,#ef4444)"
+        md(f'<div class="panel" style="margin-bottom:16px"><div style="display:flex;justify-content:space-between;'
+           f'font-weight:700;font-size:1.1rem"><span>THIS WEEK</span><span>{fmt_hours(wk)} of your '
+           f'{fmt_hours(goal)} goal</span></div><div class="bar" style="height:12px"><i style="width:{pct:.0f}%;'
+           f'background:{color}"></i></div></div>')
     top = s["top_game"]
     md(f'<div class="hero" style="background-image:url({uri(top, "hero", 1600, NONCE)})"><div class="in">'
        f'<img class="cov" src="{uri(top, "cover", 300, NONCE)}"><div>'
@@ -530,7 +609,7 @@ def write_story(s, year):
 
 
 story_key = f"story_{year}_{source}"
-slides = build_slides(s, year, st.session_state.get(story_key))
+slides = build_slides(s, year, st.session_state.get(story_key), lifetime=lib if len(lib) else None)
 foot = (f"{player.strip().upper()}'S {year} GAMING WRAPPED" if player.strip() else f"MY {year} GAMING WRAPPED")
 
 with tab_wrapped:
@@ -559,50 +638,110 @@ with tab_wrapped:
 
 
 # ==========================================================================
-# Share cards
+# Share cards + video
 # ==========================================================================
-@st.cache_data(show_spinner=False, max_entries=40)
-def card_png(slide_json, fmt, player, year, nonce):
+@st.cache_data(show_spinner=False, max_entries=60)
+def card_png(slide_json, fmt, player, label, nonce):
     sl = json.loads(slide_json)
     if sl.get("list"):
         sl["list"] = [tuple(x) for x in sl["list"]]
     if sl.get("stats"):
         sl["stats"] = [tuple(x) for x in sl["stats"]]
     sl["color"] = tuple(sl.get("color", art.PURPLE))
-    return cards.to_png(cards.render(sl, fmt, {"player": player, "year": year}))
+    return cards.to_png(cards.render(sl, fmt, {"player": player, "year": label, "label": label}))
+
+
+def period_choices(df_all):
+    months = sorted({(d.year, d.month) for d in df_all["start"]}, reverse=True)
+    weeks = sorted({(d - timedelta(days=d.weekday())).date() for d in df_all["start"]}, reverse=True)
+    return months, weeks
 
 
 with tab_share:
     st.subheader("Share your Wrapped")
-    fmt_label = st.radio("Card size", ["📱 Story (9:16) — Instagram / WhatsApp Status",
-                                       "🟪 Post (1:1) — Instagram feed"], horizontal=True)
+    c1, c2, c3 = st.columns([1, 1.3, 2])
+    with c1:
+        period = st.radio("Period", ["Year", "Month", "Week"], horizontal=True)
+    months, weeks = period_choices(df_all)
+    with c2:
+        if period == "Month":
+            ym = st.selectbox("Month", months, format_func=lambda m: f"{calendar.month_name[m[1]]} {m[0]}")
+        elif period == "Week":
+            wk = st.selectbox("Week", weeks, format_func=lambda d: f"Week of {d:%d %b %Y}")
+    with c3:
+        fmt_label = st.radio("Card size", ["📱 Story (9:16) — Instagram / WhatsApp Status",
+                                           "🟪 Post (1:1) — Instagram feed"], horizontal=True)
     fmt = "story" if fmt_label.startswith("📱") else "post"
     pname = player.strip()
-    file_prefix = f"{(pname or 'my').replace(' ', '_')}_{year}_wrapped"
+
+    if period == "Year":
+        label, p_slides, p_summary = str(year), slides, s
+        video_order = slides[1:] + slides[:1]
+    else:
+        if period == "Month":
+            y, m = ym
+            start = pd.Timestamp(y, m, 1)
+            end = start + pd.offsets.MonthBegin(1)
+            prev_start = start - pd.offsets.MonthBegin(1)
+            label = f"{calendar.month_name[m]} {y}"
+        else:
+            start = pd.Timestamp(wk)
+            end = start + pd.Timedelta(days=7)
+            prev_start = start - pd.Timedelta(days=7)
+            label = f"week of {wk:%d %b}"
+        dfp = df_all[(df_all["start"] >= start) & (df_all["start"] < end)]
+        prev = df_all[(df_all["start"] >= prev_start) & (df_all["start"] < start)]["hours"].sum()
+        p_summary = summarize(dfp)
+        fetch_art(tuple(p_summary["by_game"].head(6).index) + (p_summary["longest_session_game"],), NONCE)
+        p_slides = build_period_slides(p_summary, label, prev if prev > 0 else None, period.lower())
+        video_order = p_slides[1:] + p_slides[:1]
+    file_prefix = f"{(pname or 'my').replace(' ', '_')}_{label.replace(' ', '_')}_wrapped"
 
     with st.spinner("Rendering your cards…"):
-        pngs = [(sl, card_png(json.dumps(sl, default=str), fmt, pname, int(year), NONCE)) for sl in slides]
+        pngs = [(sl, card_png(json.dumps(sl, default=str), fmt, pname, label, NONCE)) for sl in p_slides]
 
     summary_sl, summary_png = pngs[0]
     left, right = st.columns([1, 1.25] if fmt == "story" else [1.1, 1])
     with left:
         st.image(summary_png, width="stretch")
     with right:
-        md('<div class="panel"><h2 style="margin:0 0 6px">Your summary card</h2>'
-           '<div style="color:#c4b5fd;font-size:1.1rem;font-weight:600">The one to post. All your big numbers '
+        md(f'<div class="panel"><h2 style="margin:0 0 6px">Your {esc(label)} card</h2>'
+           '<div style="color:#c4b5fd;font-size:1.1rem;font-weight:600">The one to post. Your big numbers '
            'with your #1 game, on a neon gaming background.</div></div>')
         st.write("")
-        st.download_button("⬇  Download summary card", summary_png, f"{file_prefix}_summary_{fmt}.png",
+        st.download_button("⬇  Download this card", summary_png, f"{file_prefix}_summary_{fmt}.png",
                            "image/png", type="primary", width="stretch")
         st.download_button("⬇  Download ALL cards (.zip)",
                            cards.zip_bytes([(f"{i:02d}_{sl['id']}_{fmt}.png", png) for i, (sl, png) in enumerate(pngs, 1)]),
                            f"{file_prefix}_{fmt}_cards.zip", "application/zip", width="stretch")
+
+        st.write("")
+        md('<div class="panel"><h3 style="margin:0">🎬 Wrapped video</h3><div style="color:#c4b5fd;font-weight:600">'
+           'A vertical video of these slides for Reels, Shorts and Status. Add a trending sound when you '
+           'post it.</div></div>')
+        vkey = f"video_{source}_{label}_{pname}_{NONCE}"
+        if st.button("Make my video", width="stretch", key=f"mk_{vkey}"):
+            import video
+            bar = st.progress(0.0, "Starting…")
+            try:
+                st.session_state[vkey] = video.make_video(
+                    [intro_slide(p_summary, label, pname)] + video_order,
+                    {"player": pname, "year": label, "label": label},
+                    progress=lambda f, msg: bar.progress(min(1.0, f), msg))
+            except Exception as e:
+                st.error(f"Couldn't make the video: {e}")
+            bar.empty()
+        if st.session_state.get(vkey):
+            st.video(st.session_state[vkey])
+            st.download_button("⬇  Download video (.mp4)", st.session_state[vkey], f"{file_prefix}.mp4",
+                               "video/mp4", type="primary", width="stretch")
+
         st.write("")
         md('<div class="tip"><b>Getting them onto your phone</b><br>'
            '• <b>Easiest:</b> right-click the Game Wrapped icon in your tray and choose <b>Open on my phone</b>. '
-           'It shows a link to open on your phone while it is on the same Wi-Fi. Download the cards there and '
+           'It shows a link to open on your phone while it is on the same Wi-Fi. Download there and '
            'share straight to Instagram or WhatsApp.<br>'
-           '• Or send the PNGs to yourself on WhatsApp (“Message yourself”), Google Drive or Telegram.</div>')
+           '• Or send the files to yourself on WhatsApp (“Message yourself”), Google Drive or Telegram.</div>')
 
     st.subheader("Every slide")
     cols = st.columns(4 if fmt == "story" else 3)
@@ -610,7 +749,190 @@ with tab_share:
         with cols[i % len(cols)]:
             st.image(png, width="stretch")
             st.download_button(f"⬇ {sl['title']}", png, f"{file_prefix}_{sl['id']}_{fmt}.png", "image/png",
-                               width="stretch", key=f"dl_{sl['id']}_{fmt}")
+                               width="stretch", key=f"dl_{sl['id']}_{fmt}_{label}")
+
+
+# ==========================================================================
+# Dailies (check-in streaks)
+# ==========================================================================
+with tab_daily:
+    reset = int(cfg.get("daily_reset_hour", 4))
+    daily_games = [g for g in cfg.get("daily_games", []) if g]
+    tracked = list(df_all.groupby("game").size().sort_values(ascending=False).index)
+    if not daily_games:
+        st.subheader("Daily check-ins")
+        st.write("Pick the games you log into every day (gacha dailies, battle passes) and Game Wrapped "
+                 "tracks your check-in streak, and can remind you in the evening if you haven't logged in yet.")
+        pick = st.multiselect("Your daily games", tracked)
+        if st.button("Save", type="primary") and pick:
+            save_config({"daily_games": pick})
+            st.rerun()
+    else:
+        st.subheader("Daily check-ins")
+        st.caption(f"A new day starts at {reset}:00 (most gacha games reset around then). Change this in Settings.")
+        now = datetime.now()
+        for g in daily_games:
+            ds = daily_status(df_all, g, reset, now)
+            today = ds["today"]
+            first = today.replace(day=1)
+            ndays = calendar.monthrange(today.year, today.month)[1]
+            cells = "".join('<i class="pad"></i>' for _ in range(first.weekday()))
+            for d in range(1, ndays + 1):
+                day = first.replace(day=d)
+                cls = "on" if day in ds["days"] else ("today" if day == today else ("miss" if day < today else ""))
+                cells += f'<i class="{cls}" title="{day:%d %b}">{d}</i>'
+            state = ('<span style="color:#22d3ee">✓ Checked in today</span>' if ds["done_today"]
+                     else '<span style="color:#f472b6">✗ Not yet today</span>')
+            md(f'<div class="panel daily"><img src="{uri(g, "cover", 240, NONCE)}"><div class="dinfo">'
+               f'<div class="dname">{esc(g)}</div><div class="dstate">{state}</div>'
+               f'<div class="dnums"><div><b>🔥 {ds["streak"]}</b><span>day streak</span></div>'
+               f'<div><b>{ds["best"]}</b><span>best streak</span></div>'
+               f'<div><b>{sum(1 for x in ds["days"] if x.month == today.month and x.year == today.year)}/{today.day}</b>'
+               f'<span>this month</span></div></div></div>'
+               f'<div class="cal"><div class="calh">{today:%B}</div><div class="calg">'
+               + "".join(f'<u>{x}</u>' for x in "MTWTFSS") + cells + '</div></div></div>')
+        with st.expander("Change daily games"):
+            pick = st.multiselect("Your daily games", sorted(set(tracked) | set(daily_games)), default=daily_games)
+            if st.button("Save daily games"):
+                save_config({"daily_games": pick})
+                st.rerun()
+
+
+# ==========================================================================
+# Library: never played and forgotten games
+# ==========================================================================
+@st.cache_data(ttl=600, show_spinner=False)
+def installed_games():
+    import tracker
+    try:
+        return [(g.name, g.source) for g in tracker.build_game_list(load_config(), scan_exes=False)]
+    except Exception:
+        return []
+
+
+with tab_library:
+    if len(lib):
+        render_lifetime(lib)
+    inst = installed_games() if source == "My playtime" else []
+    if not inst:
+        st.info("Installed games show up here once Game Wrapped finds your Steam and Epic libraries.")
+    else:
+        last = df_all.groupby("game")["end"].max().to_dict()
+        lib_last = {n.lower(): (r_last, mins) for n, r_last, mins in
+                    zip(lib.get("name", []), lib.get("last_played", []), lib.get("playtime_minutes", []))}
+        rows = []
+        for name, src in inst:
+            seen = [x for x in (last.get(name), lib_last.get(name.lower(), (None,))[0]) if x is not None and pd.notna(x)]
+            mins = lib_last.get(name.lower(), (None, 0))[1] or 0
+            rows.append((name, src, max(seen) if seen else None, mins))
+        days_limit = st.slider("Forgotten = not played for at least", 30, 365, 60, 15, format="%d days")
+        never = [r for r in rows if r[2] is None and r[3] == 0]
+        cutoff = pd.Timestamp.now() - pd.Timedelta(days=days_limit)
+        forgotten = sorted([r for r in rows if r[2] is not None and r[2] < cutoff], key=lambda r: r[2])
+        fetch_art(tuple(r[0] for r in never[:24] + forgotten[:24]), NONCE)
+        st.subheader(f"Never played ({len(never)})")
+        if never:
+            poster_grid([(n, f"Installed · {src.title()}", "No playtime yet", "NEW", None) for n, src, _, _ in never[:24]])
+        else:
+            st.caption("Nothing here. You've played everything you've installed!")
+        st.subheader(f"Forgotten ({len(forgotten)})")
+        if forgotten:
+            poster_grid([(n, f"Last played {lp:%d %b %Y}", f"{(pd.Timestamp.now() - lp).days} days ago",
+                          f"{(pd.Timestamp.now() - lp).days}d", None) for n, _, lp, _ in forgotten[:24]])
+        else:
+            st.caption(f"No installed game has gone {days_limit}+ days without being played.")
+        st.caption("Games from other launchers count as played once Game Wrapped has tracked them.")
+
+
+# ==========================================================================
+# Settings
+# ==========================================================================
+with tab_settings:
+    st.subheader("Settings")
+    st.caption("Saved to games.json in your data folder. The tray app picks up changes within a minute.")
+
+    with st.form("profile"):
+        st.markdown("**Profile & game art**")
+        name = st.text_input("Your name on Wrapped cards", cfg.get("player_name", ""))
+        sgdb = st.text_input("SteamGridDB API key (art for non-Steam games, optional)",
+                             cfg.get("steamgriddb_api_key", ""), type="password",
+                             help="Free at steamgriddb.com → Preferences → API.")
+        if st.form_submit_button("Save"):
+            save_config({"player_name": name, "steamgriddb_api_key": sgdb})
+            st.success("Saved.")
+
+    with st.form("steam"):
+        st.markdown("**Steam history**")
+        st.caption("Game Wrapped reads your lifetime Steam playtime from Steam's own files on this PC. "
+                   "Adding a Web API key is optional and also covers games that were never on this PC.")
+        imp = st.checkbox("Import my Steam playtime (once a day)", cfg.get("steam_import", True))
+        key = st.text_input("Steam Web API key (optional)", cfg.get("steam_api_key", ""), type="password",
+                            help="Get one at steamcommunity.com/dev/apikey (any domain name works).")
+        sid = st.text_input("Steam profile link or Steam ID (needed with an API key)", cfg.get("steam_id", ""))
+        a, b = st.columns(2)
+        save_steam = a.form_submit_button("Save")
+        run_now = b.form_submit_button("Save and import now")
+        if save_steam or run_now:
+            save_config({"steam_import": imp, "steam_api_key": key.strip(), "steam_id": sid.strip()})
+            st.success("Saved.")
+        if run_now:
+            with st.spinner("Importing from Steam…"):
+                try:
+                    n, msg = steam_import.import_steam(load_config())
+                    st.success(msg)
+                    auto_steam_import.clear()
+                except Exception as e:
+                    st.error(str(e))
+
+    with st.form("dailies"):
+        st.markdown("**Daily check-ins**")
+        dg = st.multiselect("Daily games", sorted(set(df_all["game"]) | set(cfg.get("daily_games", []))),
+                            cfg.get("daily_games", []))
+        rh = st.number_input("New day starts at (hour, 0–23)", 0, 23, int(cfg.get("daily_reset_hour", 4)))
+        rt = st.text_input("Remind me if I haven't checked in by (HH:MM, empty = off)",
+                           cfg.get("daily_reminder_time", "21:00"))
+        if st.form_submit_button("Save"):
+            ok = rt.strip() == "" or (len(rt.strip()) == 5 and rt.strip()[2] == ":")
+            if not ok:
+                st.error("Use the 24-hour HH:MM format, like 21:00.")
+            else:
+                save_config({"daily_games": dg, "daily_reset_hour": int(rh), "daily_reminder_time": rt.strip()})
+                st.success("Saved.")
+
+    with st.form("wellbeing"):
+        st.markdown("**Wellbeing**")
+        opts = {0: "Off", 1: "Every hour", 1.5: "Every 1.5 hours", 2: "Every 2 hours", 3: "Every 3 hours", 4: "Every 4 hours"}
+        cur = float(cfg.get("break_reminder_hours") or 0)
+        br = st.selectbox("Break reminder while playing", list(opts), format_func=opts.get,
+                          index=list(opts).index(cur) if cur in opts else 0)
+        wg = st.number_input("Weekly playtime goal in hours (0 = off)", 0.0, 168.0,
+                             float(cfg.get("weekly_goal_hours") or 0), 1.0,
+                             help="Shown as a bar on the Stats tab, with a heads-up when you pass it.")
+        if st.form_submit_button("Save"):
+            save_config({"break_reminder_hours": br, "weekly_goal_hours": wg})
+            st.success("Saved.")
+
+    st.markdown("**Stream overlay (OBS / Streamlabs)**")
+    port = int(cfg.get("overlay_port", 8520))
+    url = f"http://localhost:{port}/overlay"
+    md(f'<div class="panel">In OBS add a <b>Browser</b> source with this URL, width <b>520</b>, height <b>160</b>:'
+       f'<pre style="margin:8px 0;font-size:1.05rem">{url}</pre>'
+       f'Slim single line instead: <code>{url}?layout=bar</code> (width 700, height 60). '
+       'Hide parts with <code>?hide=week</code> or <code>?hide=today,week</code>. '
+       'It shows the game you are playing, this session, today and this week, and updates by itself. '
+       'The overlay runs while Game Wrapped is in your tray.</div>')
+    import socket as _socket
+    with _socket.socket() as _s:
+        _s.settimeout(0.3)
+        live = _s.connect_ex(("127.0.0.1", port)) == 0
+    if live:
+        st.caption("Preview (transparent in OBS):")
+        if hasattr(st, "iframe"):
+            st.iframe(url, height=170)
+        else:
+            components.iframe(url, height=170)
+    else:
+        st.caption("The overlay isn't running right now. Start Game Wrapped from the Start menu to use it.")
 
 
 # ==========================================================================

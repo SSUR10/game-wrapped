@@ -29,11 +29,39 @@ def main():
             assert img.size == cards.FORMATS[fmt], (sl["id"], fmt, img.size)
     print(f"ok: {len(slides) * 2} share cards rendered")
 
+    import video
+    mp4 = video.make_video([wrapped.intro_slide(s, str(year))] + slides[:2], {"player": "T", "year": year},
+                           seconds_per_slide=0.5, fps=10)
+    assert mp4[4:8] == b"ftyp" and len(mp4) > 10000, len(mp4)
+    print(f"ok: video export ({len(mp4) // 1024} KB)")
+
+    import habits
+    from datetime import datetime
+    last_day = df["start"].max()
+    st = habits.daily_status(df, s["top_game"], 4, last_day.to_pydatetime())
+    assert st["streak"] >= 1 and st["best"] >= st["streak"], st
+    print(f"ok: daily streaks (streak {st['streak']}, best {st['best']})")
+
+    import overlay
+    import json as _json
+    import urllib.request
+    server = overlay.start({"sessions": {"Test Game": {"active": 1800, "start": 0}}}, 8599)
+    body = _json.loads(urllib.request.urlopen("http://127.0.0.1:8599/overlay.json", timeout=5).read())
+    assert body["game"] == "Test Game" and body["session_minutes"] == 30, body
+    assert b"Orbitron" in urllib.request.urlopen("http://127.0.0.1:8599/overlay", timeout=5).read()
+    assert urllib.request.urlopen("http://127.0.0.1:8599/art?game=Test%20Game", timeout=5).read()[:2] == b"\xff\xd8"
+    server.shutdown()
+    print("ok: stream overlay")
+
     at = AppTest.from_file(os.path.join(ROOT, "dashboard.py"), default_timeout=180).run()
     assert not at.exception, [e.value for e in at.exception]
     size = [r for r in at.radio if r.label == "Card size"][0]
     size.set_value(size.options[1]).run()
     assert not at.exception, [e.value for e in at.exception]
+    for choice in ("Month", "Week"):
+        per = [r for r in at.radio if r.label == "Period"][0]
+        per.set_value(choice).run()
+        assert not at.exception, (choice, [e.value for e in at.exception])
     print("ok: dashboard runs without errors")
 
 

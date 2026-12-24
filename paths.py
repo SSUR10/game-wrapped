@@ -10,7 +10,7 @@ import os
 import sys
 
 APP_NAME = "GameWrapped"
-VERSION = "1.0.0"
+VERSION = "1.1.0"
 REPO_URL = "https://github.com/SSUR10/game-wrapped"
 
 FROZEN = getattr(sys, "frozen", False)

@@ -1,6 +1,18 @@
 {
-  "player_name": "Sarthak",
+  "player_name": "",
   "steamgriddb_api_key": "",
+
+  "steam_import": true,
+  "steam_api_key": "",
+  "steam_id": "",
+
+  "daily_games": [],
+  "daily_reset_hour": 4,
+  "daily_reminder_time": "21:00",
+
+  "break_reminder_hours": 0,
+  "weekly_goal_hours": 0,
+  "overlay_port": 8520,
 
   "poll_seconds": 5,
   "idle_limit_seconds": 600,
