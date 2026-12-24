@@ -42,7 +42,7 @@ jobs:
           $p = Start-Process "dist\GameWrapped\GameWrapped.exe" -ArgumentList "--dashboard" -PassThru
           $ok = $false
           for ($i = 0; $i -lt 60; $i++) {
-            try { Invoke-WebRequest "http://localhost:8519/_stcore/health" -UseBasicParsing -TimeoutSec 2 | Out-Null; $ok = $true; break }
+            try { Invoke-WebRequest "http://127.0.0.1:8519/_stcore/health" -UseBasicParsing -TimeoutSec 5 | Out-Null; $ok = $true; break }
             catch { Start-Sleep 2 }
           }
           Stop-Process $p -Force -ErrorAction SilentlyContinue

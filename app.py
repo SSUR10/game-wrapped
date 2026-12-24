@@ -127,7 +127,7 @@ class Dashboard:
                     if port_open(PORT):
                         break
                     time.sleep(0.25)
-            webbrowser.open(f"http://localhost:{PORT}")
+            webbrowser.open(f"http://127.0.0.1:{PORT}")
         threading.Thread(target=worker, daemon=True).start()
 
     def stop(self):
