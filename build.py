@@ -43,6 +43,10 @@ def main():
 
     set_constants(args.version)
     icon = make_icon_file()
+    # The dashboard is run as a script, so PyInstaller can't see what it imports.
+    # Bundle every module of this project explicitly.
+    own_modules = sorted(f[:-3] for f in os.listdir(HERE)
+                         if f.endswith(".py") and f not in ("build.py", "app.py", "dashboard.py"))
     PyInstaller.__main__.run([
         os.path.join(HERE, "app.py"),
         "--name=GameWrapped",
@@ -59,6 +63,7 @@ def main():
         "--collect-data=altair",
         "--collect-all=imageio_ffmpeg",
         "--hidden-import=pystray._win32",
+        *[f"--hidden-import={m}" for m in own_modules],
         # Not needed, and leaving them out keeps the download much smaller
         *[f"--exclude-module={m}" for m in (
             "tkinter", "scipy", "matplotlib", "lxml", "IPython", "jupyter", "notebook",

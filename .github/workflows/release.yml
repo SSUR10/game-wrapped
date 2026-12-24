@@ -36,6 +36,13 @@ jobs:
       - name: Build app
         run: python build.py --version ${{ env.APP_VERSION }}
 
+      - name: Check the built app has everything it needs
+        shell: pwsh
+        run: |
+          $p = Start-Process "dist\GameWrapped\GameWrapped.exe" -ArgumentList "--selftest" -PassThru -Wait
+          Get-Content "$env:LOCALAPPDATA\GameWrapped\app.log" -Tail 40 -ErrorAction SilentlyContinue
+          if ($p.ExitCode -ne 0) { exit 1 }
+
       - name: Check the built app starts
         shell: pwsh
         run: |

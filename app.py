@@ -85,6 +85,40 @@ def run_dashboard(lan=False):
     sys.exit(stcli.main())
 
 
+def selftest():
+    """Imports everything the dashboard needs. Used by the build to catch missing modules."""
+    import ast
+    import importlib
+    import traceback
+    with open(res("dashboard.py"), encoding="utf-8") as f:
+        tree = ast.parse(f.read())
+    names = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            names.update(a.name for a in node.names)
+        elif isinstance(node, ast.ImportFrom) and node.module and node.level == 0:
+            names.add(node.module)
+    names.update(["video", "overlay", "habits", "steam_import", "imageio_ffmpeg"])
+    names.discard("anthropic")  # optional (AI story slide)
+    if IS_WINDOWS:
+        names.add("pystray")
+    failed = []
+    for name in sorted(names):
+        try:
+            importlib.import_module(name)
+        except Exception:
+            failed.append(name)
+            traceback.print_exc()
+    try:
+        import imageio_ffmpeg
+        assert os.path.exists(imageio_ffmpeg.get_ffmpeg_exe())
+    except Exception:
+        failed.append("ffmpeg binary")
+        traceback.print_exc()
+    print("SELFTEST", "FAILED: " + ", ".join(failed) if failed else "OK", flush=True)
+    sys.exit(1 if failed else 0)
+
+
 def port_open(port, host="127.0.0.1"):
     with socket.socket() as s:
         s.settimeout(0.3)
@@ -392,7 +426,9 @@ def run_tray():
 def main():
     redirect_output()
     args = sys.argv[1:]
-    if "--dashboard" in args:
+    if "--selftest" in args:
+        selftest()
+    elif "--dashboard" in args:
         run_dashboard(lan="--lan" in args)
     elif "--list" in args or "--now" in args:
         import tracker
