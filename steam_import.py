@@ -89,35 +89,54 @@ def _http(url, timeout=10):
         return json.loads(r.read())
 
 
-def fill_names(rows, manifest_names):
+DETAILS_CACHE = data("cache", "steam_details.json")
+
+
+def _release_year(text):
+    years = re.findall(r"\b(19[89]\d|20\d\d)\b", text or "")
+    return int(years[-1]) if years else None
+
+
+def fill_details(rows, manifest_names):
+    """Adds each game's name and release year (looked up once on the Steam store, then cached)."""
     cache = {}
-    try:
-        with open(NAMES_CACHE, encoding="utf-8") as f:
-            cache = json.load(f)
-    except (OSError, ValueError):
-        pass
-    for r in rows:
-        r["name"] = r["name"] or manifest_names.get(r["appid"]) or cache.get(str(r["appid"]))
-    missing = [r for r in rows if not r["name"] and r["minutes"] > 0]
-    missing.sort(key=lambda r: -r["minutes"])
+    for path in (DETAILS_CACHE, NAMES_CACHE):
+        try:
+            with open(path, encoding="utf-8") as f:
+                old = json.load(f)
+            for k, v in old.items():
+                cache.setdefault(k, v if isinstance(v, dict) else {"name": v})
+        except (OSError, ValueError):
+            pass
+
+    todo = [r for r in rows if r["minutes"] > 0 and "year" not in cache.get(str(r["appid"]), {})]
+    todo.sort(key=lambda r: -r["minutes"])
 
     def lookup(r):
         try:
-            d = _http(f"https://store.steampowered.com/api/appdetails?appids={r['appid']}&filters=basic", 8)
-            name = d[str(r["appid"])]["data"]["name"]
+            d = _http(f"https://store.steampowered.com/api/appdetails?appids={r['appid']}"
+                      "&filters=basic,release_date", 8)[str(r["appid"])]
+            if not d.get("success"):
+                return r["appid"], {"year": None}
+            info = d["data"]
+            return r["appid"], {"name": info.get("name"),
+                                "year": _release_year(info.get("release_date", {}).get("date"))}
         except Exception:
-            name = None
-        return r["appid"], name
+            return r["appid"], None  # offline or rate limited: try again next time
 
     with ThreadPoolExecutor(max_workers=4) as pool:
-        for appid, name in pool.map(lookup, missing[:120]):
-            if name:
-                cache[str(appid)] = name
-    os.makedirs(os.path.dirname(NAMES_CACHE), exist_ok=True)
-    with open(NAMES_CACHE, "w", encoding="utf-8") as f:
+        for appid, info in pool.map(lookup, todo[:150]):
+            if info is not None:
+                merged = cache.get(str(appid), {})
+                merged.update({k: v for k, v in info.items() if v is not None or k == "year"})
+                cache[str(appid)] = merged
+    os.makedirs(os.path.dirname(DETAILS_CACHE), exist_ok=True)
+    with open(DETAILS_CACHE, "w", encoding="utf-8") as f:
         json.dump(cache, f)
     for r in rows:
-        r["name"] = r["name"] or cache.get(str(r["appid"])) or f"Steam app {r['appid']}"
+        c = cache.get(str(r["appid"]), {})
+        r["name"] = r["name"] or manifest_names.get(r["appid"]) or c.get("name") or f"Steam app {r['appid']}"
+        r["release_year"] = c.get("year")
     return rows
 
 
@@ -152,10 +171,15 @@ def ensure_table(db):
     db.execute("""CREATE TABLE IF NOT EXISTS steam_library (
         appid INTEGER PRIMARY KEY, name TEXT, playtime_minutes INTEGER,
         last_played TEXT, imported_at TEXT)""")
+    cols = {r[1] for r in db.execute("PRAGMA table_info(steam_library)")}
+    if "release_year" not in cols:
+        db.execute("ALTER TABLE steam_library ADD COLUMN release_year INTEGER")
+    db.execute("""CREATE TABLE IF NOT EXISTS steam_snapshots (
+        day TEXT, appid INTEGER, name TEXT, minutes INTEGER, PRIMARY KEY (day, appid))""")
 
 
 def import_steam(cfg):
-    """Returns (number of games, message)."""
+    """Refreshes the Steam library and saves today's snapshot. Returns (games, message)."""
     from tracker import open_db, steam_games, steam_root
 
     rows, source = [], ""
@@ -165,20 +189,23 @@ def import_steam(cfg):
         rows, source = read_local(steam_root()), "Steam's files on this PC"
         if not rows:
             return 0, "No Steam playtime found on this PC. Is Steam installed and have you signed in?"
-        manifest = {g.appid: g.name for g in steam_games() if g.appid}
-        rows = fill_names(rows, manifest)
+    manifest = {g.appid: g.name for g in steam_games() if g.appid}
+    rows = fill_details(rows, manifest)
 
     ignore = {g.lower() for g in cfg.get("ignore_games", [])}
     rows = [r for r in rows if r["name"] and r["name"].lower() not in ignore
             and not any(w in r["name"].lower() for w in SKIP_WORDS)]
-    now = datetime.now().isoformat(timespec="seconds")
+    now = datetime.now()
     db = open_db()
     ensure_table(db)
     db.execute("DELETE FROM steam_library")
-    db.executemany("INSERT OR REPLACE INTO steam_library VALUES (?, ?, ?, ?, ?)", [
+    db.executemany("INSERT INTO steam_library (appid, name, playtime_minutes, last_played, imported_at, release_year) "
+                   "VALUES (?, ?, ?, ?, ?, ?)", [
         (r["appid"], r["name"], int(r["minutes"]),
          datetime.fromtimestamp(r["last_played"]).isoformat(timespec="seconds") if r["last_played"] else None,
-         now) for r in rows])
+         now.isoformat(timespec="seconds"), r.get("release_year")) for r in rows])
+    db.executemany("INSERT OR REPLACE INTO steam_snapshots VALUES (?, ?, ?, ?)",
+                   [(now.date().isoformat(), r["appid"], r["name"], int(r["minutes"])) for r in rows if r["minutes"]])
     db.commit()
     db.close()
     played = sum(1 for r in rows if r["minutes"] > 0)
@@ -191,10 +218,79 @@ def load_library(db_path):
     try:
         df = pd.read_sql_query("SELECT * FROM steam_library", con)
     except Exception:
-        df = pd.DataFrame(columns=["appid", "name", "playtime_minutes", "last_played", "imported_at"])
+        df = pd.DataFrame(columns=["appid", "name", "playtime_minutes", "last_played", "imported_at", "release_year"])
     finally:
         con.close()
+    if "release_year" not in df:
+        df["release_year"] = None
     if not df.empty:
         df["hours"] = df["playtime_minutes"] / 60
         df["last_played"] = pd.to_datetime(df["last_played"])
     return df
+
+
+# ---- Turning Steam totals into yearly hours ------------------------------------
+def _key(name):
+    return re.sub(r"[^a-z0-9]", "", str(name).lower())
+
+
+def dated_extras(db_path, tracked):
+    """Hours Steam counted between two daily snapshots that the tracker didn't see
+    (Steam Deck, another PC, or Game Wrapped not running). Returns session-like rows."""
+    import pandas as pd
+    con = sqlite3.connect(db_path)
+    try:
+        snaps = pd.read_sql_query("SELECT * FROM steam_snapshots ORDER BY day", con)
+    except Exception:
+        return pd.DataFrame()
+    finally:
+        con.close()
+    if snaps.empty:
+        return pd.DataFrame()
+    rows = []
+    for appid, g in snaps.groupby("appid"):
+        g = g.sort_values("day")
+        for prev, cur in zip(g.itertuples(), list(g.itertuples())[1:]):
+            gained = (cur.minutes - prev.minutes) / 60
+            if gained <= 0.05:
+                continue
+            start, end = pd.Timestamp(prev.day), pd.Timestamp(cur.day) + pd.Timedelta(days=1)
+            seen = 0.0
+            if len(tracked):
+                m = (tracked["game"].map(_key) == _key(cur.name)) & (tracked["start"] >= start) & (tracked["start"] < end)
+                seen = tracked.loc[m, "hours"].sum()
+            extra = gained - seen
+            if extra > 0.05:
+                day = pd.Timestamp(cur.day) - pd.Timedelta(days=1) if cur.day != prev.day else pd.Timestamp(cur.day)
+                rows.append({"game": cur.name, "start": day + pd.Timedelta(hours=12),
+                             "end": day + pd.Timedelta(hours=12), "active_seconds": extra * 3600})
+    return pd.DataFrame(rows)
+
+
+def credited_hours(lib, year, tracked_all, marked_names):
+    """Undated Steam hours that belong to `year`:
+    games released that year (all their hours must be from it) plus games you marked
+    as started that year, minus hours that are already counted with dates."""
+    import pandas as pd
+    if lib is None or lib.empty:
+        return pd.DataFrame(columns=["game", "hours", "reason"])
+    marked = {_key(n) for n in marked_names}
+    dated = tracked_all.groupby(tracked_all["game"].map(_key))["hours"].sum() if len(tracked_all) else {}
+    out = []
+    for r in lib.itertuples():
+        if not r.playtime_minutes:
+            continue
+        lp = r.last_played
+        played_this_year = lp is not None and not pd.isna(lp) and lp.year == year
+        released = r.release_year if r.release_year == r.release_year else None  # NaN check
+        reason = None
+        if released and int(released) == year and played_this_year:
+            reason = f"released in {year}"
+        elif _key(r.name) in marked:
+            reason = f"you started it in {year}"
+        if not reason:
+            continue
+        remaining = r.playtime_minutes / 60 - float(dated.get(_key(r.name), 0) if len(dated) else 0)
+        if remaining > 0.05:
+            out.append({"game": r.name, "hours": remaining, "reason": reason})
+    return pd.DataFrame(out, columns=["game", "hours", "reason"])

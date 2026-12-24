@@ -16,7 +16,7 @@ import streamlit.components.v1 as components
 
 import art
 import cards
-from stats import fmt_hours, load_sessions, summarize
+from stats import fmt_hours, load_sessions, summarize, with_steam_rows
 from wrapped import build_period_slides, build_slides, intro_slide
 
 import steam_import
@@ -273,8 +273,14 @@ if df_all.empty:
         render_lifetime(lib)
     st.stop()
 
+# Steam history: dated play from daily snapshots, plus undated hours credited to this year
+if source == "My playtime":
+    df_all = with_steam_rows(df_all, steam_import.dated_extras(data("playtime.db"), df_all))
+marked = (cfg.get("steam_started_in") or {}).get(str(year), [])
+credit = steam_import.credited_hours(lib, int(year), df_all, marked) if len(lib) else pd.DataFrame()
+undated = credit.set_index("game")["hours"] if len(credit) else None
 df = df_all[df_all["year"] == year]
-s = summarize(df)
+s = summarize(df, undated)
 games_needed = list(dict.fromkeys(list(s["by_game"].head(12).index) +
                                   [s["first_game"], s["longest_session_game"]]))
 if len(lib):
@@ -287,8 +293,10 @@ with st.spinner("Fetching game art…"):
 # Header
 # ==========================================================================
 who = f"{player.strip()}'s " if player.strip() else "Your "
+steam_note = (f' <span style="color:#22d3ee">(incl. {fmt_hours(s["undated_hours"])} from Steam history)</span>'
+              if s.get("undated_hours") else "")
 md(f'<div class="top"><img src="{logo_uri()}"><div><div class="t1">{esc(who)}{year} in games</div>'
-   f'<div class="t2">{fmt_hours(s["total_hours"])} played · {s["games_played"]} games · '
+   f'<div class="t2">{fmt_hours(s["total_hours"])} played{steam_note} · {s["games_played"]} games · '
    f'{s["sessions"]:,} sessions</div></div></div>')
 
 tab_stats, tab_wrapped, tab_share, tab_daily, tab_library, tab_settings, tab_sessions = st.tabs(
@@ -319,7 +327,9 @@ with tab_stats:
                 f'<div class="x">{esc(extra)}</div></div>')
 
     md('<div class="kpis">'
-       + kpi("Time played", f"{s['total_hours']:,.0f}", "h", f"{s['total_days']:.1f} days of play")
+       + kpi("Time played", f"{s['total_hours']:,.0f}", "h",
+             f"{fmt_hours(s['undated_hours'])} from Steam history" if s.get("undated_hours")
+             else f"{s['total_days']:.1f} days of play")
        + kpi("Sessions", f"{s['sessions']:,}", "", f"avg {fmt_hours(s['avg_session_hours'])}")
        + kpi("Games", s["games_played"], "", f"on {s['days_played']} days")
        + kpi("Longest session", f"{s['longest_session_hours']:.1f}", "h", s["longest_session_game"])
@@ -329,15 +339,18 @@ with tab_stats:
 
     st.subheader("Your top games")
     total = s["total_hours"]
-    posters = []
+    tracked_n = df[df["kind"] == "tracked"].groupby("game").size()
+    from_steam = set(undated.index) if undated is not None else set()
+    items = []
     for i, (g, h) in enumerate(s["by_game"].head(12).items(), 1):
-        n_sess = int((df["game"] == g).sum())
-        posters.append(
-            f'<div class="poster"><img src="{uri(g, "cover", 300, NONCE)}"><div class="rk">#{i}</div>'
-            f'<div class="pi"><div class="pn" title="{esc(g)}">{esc(g)}</div>'
-            f'<div class="pm">{fmt_hours(h)} · {n_sess} sessions</div>'
-            f'<div class="bar"><i style="width:{h / total * 100:.1f}%"></i></div></div></div>')
-    md('<div class="posters">' + "".join(posters) + "</div>")
+        n = int(tracked_n.get(g, 0))
+        line2 = (f"{n} sessions" if n else "") + (" + Steam history" if g in from_steam else "")
+        items.append((g, fmt_hours(h), line2.strip(" +") if not n else line2, f"#{i}", h / total * 100))
+    poster_grid(items)
+    if s.get("undated_hours"):
+        st.caption(f"{fmt_hours(s['undated_hours'])} comes from your Steam history for games released in {year} "
+                   "or that you marked as started this year (Library tab). Steam doesn't record dates, so those "
+                   "hours count in your totals but not in the monthly, weekday or calendar charts.")
 
     left, right = st.columns([1.15, 1])
     with left:
@@ -812,6 +825,28 @@ def installed_games():
 
 with tab_library:
     if len(lib):
+        played_y = lib[(lib["hours"] > 0) & (lib["last_played"].dt.year == int(year))].sort_values("hours", ascending=False)
+        if len(played_y):
+            st.subheader(f"Steam hours in your {year}")
+            auto = played_y[played_y["release_year"] == int(year)]
+            others = played_y[played_y["release_year"] != int(year)]
+            if len(auto):
+                st.markdown("**Counted automatically** (released in " + str(year) + ", so all their hours are from "
+                            + str(year) + "): " + ", ".join(f"{n} ({fmt_hours(h)})" for n, h in zip(auto["name"], auto["hours"])))
+            if len(others):
+                st.write(f"Steam doesn't record *when* you played, so for older games tick the ones you started in "
+                         f"{year}. All their Steam hours will count toward your {year}.")
+                labels = {n: f"{n} · {fmt_hours(h)}" + (f" · released {int(ry)}" if ry == ry and ry else "")
+                          for n, h, ry in zip(others["name"], others["hours"], others["release_year"])}
+                current = [n for n in marked if n in labels]
+                pick = st.multiselect(f"Games I started in {year}", list(labels), default=current,
+                                      format_func=labels.get, key=f"started_{year}")
+                if st.button("Save", key=f"save_started_{year}"):
+                    started = dict(cfg.get("steam_started_in") or {})
+                    started[str(year)] = pick
+                    save_config({"steam_started_in": started})
+                    st.rerun()
+            st.divider()
         render_lifetime(lib)
     inst = installed_games() if source == "My playtime" else []
     if not inst:

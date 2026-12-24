@@ -25,15 +25,18 @@ def build_slides(s, year, story=None, lifetime=None):
         {"id": "total", "title": "Time played", "kicker": "Time played", "bg_game": top,
          "big": f"{s['total_hours']:,.0f} HOURS", "color": PURPLE,
          "visual": {"type": "fan", "games": top3},
-         "sub": f"That's {s['total_days']:.1f} full days across {s['sessions']:,} sessions "
-                f"on {s['days_played']} different days."},
+         "sub": (f"That's {s['total_days']:.1f} full days of play, including "
+                 f"{fmt_hours(s['undated_hours'])} from my Steam history." if s.get("undated_hours")
+                 else f"That's {s['total_days']:.1f} full days across {s['sessions']:,} sessions "
+                      f"on {s['days_played']} different days.")},
         {"id": "first", "title": "First game", "kicker": "It all started with",
          "game": s["first_game"], "big": s["first_game"].upper(), "color": CYAN,
          "sub": f"My first session of {year}, on {s['first_date']:%d %B}."},
         {"id": "top", "title": "#1 game", "kicker": f"My #1 game of {year}", "game": top,
          "big": top.upper(), "color": MAGENTA,
-         "sub": f"{fmt_hours(s['top_game_hours'])} over {s['top_game_sessions']} sessions. "
-                f"{s['top_game_share']:.0%} of my whole year."},
+         "sub": (f"{fmt_hours(s['top_game_hours'])} over {s['top_game_sessions']} sessions. "
+                 if s["top_game_sessions"] else f"{fmt_hours(s['top_game_hours'])} played. ")
+                + f"{s['top_game_share']:.0%} of my whole year."},
         {"id": "top5", "title": "Top 5", "kicker": "My top 5 games", "bg_game": top,
          "list": top5, "color": PURPLE},
         {"id": "longest", "title": "Longest session", "kicker": "My longest session",

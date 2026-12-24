@@ -370,6 +370,14 @@ def run_tray():
             cfg = load_config()
             sessions = status.get("sessions") or {}
 
+            # Daily Steam snapshot, so Steam play gets dates (Steam Deck, other PCs, app closed)
+            if cfg.get("steam_import", True) and once(f"steamimport|{date.today()}"):
+                try:
+                    import steam_import
+                    steam_import.import_steam(cfg)
+                except Exception:
+                    pass
+
             every = float(cfg.get("break_reminder_hours") or 0)
             for game in list(break_marks):
                 if game not in sessions:

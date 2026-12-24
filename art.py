@@ -264,14 +264,40 @@ def _get(url, headers=None, timeout=8):
         return r.read()
 
 
+def is_blank(img):
+    """True for Steam's grey 'no image' placeholders and other near-flat pictures."""
+    small = np.asarray(img.convert("L").resize((48, 48)), dtype=np.float32)
+    return float(small.std()) < 8.0
+
+
 def _get_image(url, headers=None):
     try:
         data = _get(url, headers)
         img = Image.open(io.BytesIO(data))
         img.load()
-        return img.convert("RGB") if img.width > 40 else None
+        img = img.convert("RGB")
+        return img if img.width > 40 and not is_blank(img) else None
     except Exception:
         return None
+
+
+def _steam_store_assets(appid):
+    """Newer games keep their art at addresses with a code in them; the store API knows it."""
+    q = json.dumps({"ids": [{"appid": int(appid)}], "context": {"language": "english", "country_code": "US"},
+                    "data_request": {"include_assets": True}})
+    try:
+        d = json.loads(_get("https://api.steampowered.com/IStoreBrowseService/GetItems/v1/?input_json="
+                            + urllib.parse.quote(q)))
+        item = d["response"]["store_items"][0]
+        assets = item.get("assets", {})
+        fmt = assets.get("asset_url_format")
+        if not fmt:
+            return {}
+        base = "https://shared.akamai.steamstatic.com/store_item_assets/"
+        return {k: base + fmt.replace("${FILENAME}", v) for k, v in assets.items()
+                if k != "asset_url_format" and isinstance(v, str)}
+    except Exception:
+        return {}
 
 
 @lru_cache(maxsize=1)
@@ -324,7 +350,17 @@ STEAM_FILES = {"cover": ["library_600x900_2x.jpg", "library_600x900.jpg"],
                "hero": ["library_hero.jpg"], "header": ["header.jpg"]}
 
 
+STORE_ASSET_KEYS = {"cover": ["library_capsule_2x", "library_capsule"], "hero": ["library_hero"],
+                    "header": ["header"]}
+
+
 def _from_steam(appid, kind):
+    assets = _steam_store_assets(appid)
+    for key in STORE_ASSET_KEYS[kind]:
+        if assets.get(key):
+            img = _get_image(assets[key])
+            if img:
+                return img
     for host in STEAM_HOSTS:
         for file in STEAM_FILES[kind]:
             img = _get_image(host.format(id=appid) + file)
@@ -416,8 +452,23 @@ def forget_missing():
     _save_index(clear)
 
 
+def _drop_blank_cache(names, kinds):
+    for n in names:
+        for k in kinds:
+            path = _cache_path(n, k)
+            if os.path.exists(path):
+                try:
+                    with Image.open(path) as im:
+                        blank = is_blank(im)
+                except Exception:
+                    blank = True
+                if blank:
+                    os.remove(path)
+
+
 def prefetch(names, kinds=("cover", "hero", "header")):
     """Download missing art for these games in parallel (skips anything cached)."""
+    _drop_blank_cache(names, kinds)
     jobs = [(n, k) for n in names for k in kinds
             if not os.path.exists(_cache_path(n, k)) and _custom(n, k) is None]
     if not jobs or not _online():

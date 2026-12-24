@@ -16,6 +16,11 @@ def load_sessions(db_path):
         con.close()
     if df.empty:
         return df
+    df["kind"] = "tracked"
+    return add_columns(df)
+
+
+def add_columns(df):
     df["start"] = pd.to_datetime(df["start"])
     df["end"] = pd.to_datetime(df["end"])
     df["hours"] = df["active_seconds"] / 3600
@@ -23,8 +28,18 @@ def load_sessions(db_path):
     df["year"] = df["start"].dt.year
     df["month"] = df["start"].dt.month
     df["weekday"] = df["start"].dt.dayofweek
-    df["hour"] = df["start"].dt.hour
+    df["hour"] = df["start"].dt.hour.where(df["kind"] == "tracked")  # Steam-only rows have no time of day
     return df
+
+
+def with_steam_rows(df, extra):
+    """Adds dated Steam-only play (from daily snapshots) as rows with kind='steam'."""
+    if extra is None or extra.empty:
+        return df
+    extra = extra.copy()
+    extra["kind"] = "steam"
+    extra["id"] = -1
+    return add_columns(pd.concat([df, extra], ignore_index=True))
 
 
 def longest_streak(dates):
@@ -52,22 +67,36 @@ def fmt_hours(h):
     return f"{h:,.1f} h"
 
 
-def summarize(df):
-    """Everything the Wrapped needs, for one year's sessions."""
-    if df.empty:
+def summarize(df, undated=None):
+    """Everything the Wrapped needs, for one period's sessions.
+
+    undated: optional Series game -> hours from Steam history that has no dates.
+    It counts toward totals and top games, not toward sessions, streaks or monthly charts.
+    """
+    if df.empty and (undated is None or undated.empty):
         return None
-    by_game = df.groupby("game")["hours"].sum().sort_values(ascending=False)
+    if "kind" not in df:
+        df = df.assign(kind="tracked")
+    sessions_df = df[df["kind"] == "tracked"]
+    if sessions_df.empty:
+        sessions_df = df
+    by_game = df.groupby("game")["hours"].sum()
+    undated_total = 0.0
+    if undated is not None and len(undated):
+        by_game = by_game.add(undated, fill_value=0)
+        undated_total = float(undated.sum())
+    by_game = by_game.sort_values(ascending=False)
     by_month = df.groupby("month")["hours"].sum().reindex(range(1, 13), fill_value=0)
     by_weekday = df.groupby("weekday")["hours"].sum().reindex(range(7), fill_value=0)
-    longest = df.loc[df["hours"].idxmax()]
+    longest = sessions_df.loc[sessions_df["hours"].idxmax()]
     streak = longest_streak(df["date"])
 
-    total = df["hours"].sum()
+    total = float(by_game.sum())
     late_night = df.loc[df["hour"].between(0, 4), "hours"].sum()
     top_share = by_game.iloc[0] / total if total else 0
-    avg_session = df["hours"].mean()
+    avg_session = sessions_df["hours"].mean()
 
-    first_session = df.sort_values("start").iloc[0]
+    first_session = sessions_df.sort_values("start").iloc[0]
     new_games = len(by_game)
 
     if top_share >= 0.5:
@@ -84,7 +113,9 @@ def summarize(df):
     return {
         "total_hours": total,
         "total_days": total / 24,
-        "sessions": len(df),
+        "sessions": int((df["kind"] == "tracked").sum()),
+        "undated_hours": undated_total,
+        "steam_dated_hours": float(df.loc[df["kind"] == "steam", "hours"].sum()),
         "games_played": new_games,
         "days_played": df["date"].nunique(),
         "by_game": by_game,
@@ -93,7 +124,7 @@ def summarize(df):
         "top_game": by_game.index[0],
         "top_game_hours": by_game.iloc[0],
         "top_game_share": top_share,
-        "top_game_sessions": int((df["game"] == by_game.index[0]).sum()),
+        "top_game_sessions": int(((df["game"] == by_game.index[0]) & (df["kind"] == "tracked")).sum()),
         "longest_session_hours": longest["hours"],
         "longest_session_game": longest["game"],
         "longest_session_date": longest["start"],
