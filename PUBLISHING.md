@@ -30,10 +30,8 @@ git push -u origin main
 
 ## 3. Publish the first release
 
-**On the website:** your repo → **Releases → Create a new release** → *Choose a tag* →
-type `v1.0.0` → **Create new tag** → **Publish release**.
-
-**Or command line:** `git tag v1.0.0` then `git push origin v1.0.0`.
+Your repo → **Releases → Create a new release** → *Choose a tag* → type `v1.0.0` →
+**Create new tag** → give it a title → **Publish release**.
 
 Then open the **Actions** tab. The *Build Windows app* job takes about 5–10 minutes.
 It tests the code, builds the app, checks that it starts, makes the installer and

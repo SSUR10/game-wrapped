@@ -87,7 +87,7 @@ When running from source, your data is kept in the project folder.
 
 ## Releasing a new version
 
-Push a tag like `v1.0.1`. GitHub Actions tests the code, builds the app and the
+Publish a new Release on GitHub with a tag like `v1.0.1`. GitHub Actions tests the code, builds the app and the
 installer on Windows, and publishes them as a Release. See [PUBLISHING.md](PUBLISHING.md).
 
 ## Licence

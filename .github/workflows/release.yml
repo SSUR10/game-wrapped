@@ -1,10 +1,10 @@
 name: Build Windows app
 
-# Runs when you publish a version tag like v1.0.0 (creates a GitHub Release with
-# the installer), or by hand from the Actions tab (just builds, for testing).
+# Runs when you publish a Release on GitHub (attaches the installer to it),
+# or by hand from the Actions tab (just builds, for testing).
 on:
-  push:
-    tags: ["v*"]
+  release:
+    types: [published]
   workflow_dispatch:
 
 permissions:
